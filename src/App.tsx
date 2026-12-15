@@ -6,15 +6,16 @@ import { DEFAULT_EXEMPTIONS } from './types';
 import {
   AGE_GROUPS,
   TABLE_MAP,
-  PASS_THRESHOLD,
   DEFAULT_VALUES,
   getColIdx,
   calculateScore,
+  evaluateAssessment,
   getKeyThresholds,
   getWalkThreshold,
   getHamrLevel,
   getRunPace,
 } from './scoring';
+import type { AssessmentComponent } from './scoring';
 import { HamrPlayer } from './components/HamrPlayer';
 import { RunTracker } from './components/RunTracker';
 import { PlankTimer } from './components/PlankTimer';
@@ -90,17 +91,27 @@ function App() {
       ? profile.lastValues.cardioType
       : 'run'
   );
-  const [cardioValue, setCardioValue] = useState<number>(() =>
-    profile.rememberLastValues && profile.lastValues?.cardioValue !== undefined
-      ? profile.lastValues.cardioValue
-      : DEFAULT_VALUES.run
-  );
+  const [cardioValue, setCardioValue] = useState<number | null>(() => {
+    const initialType =
+      profile.rememberLastValues && profile.lastValues?.cardioType
+        ? profile.lastValues.cardioType
+        : 'run';
+    if (profile.rememberLastValues && profile.lastValues?.cardioValue !== undefined) {
+      const savedVal = profile.lastValues.cardioValue;
+      // Legacy compatibility: previously 0 represented blank for run/walk/hamr
+      if (savedVal === 0 && (initialType === 'walk' || initialType === 'run' || initialType === 'hamr')) {
+        return null;
+      }
+      return savedVal;
+    }
+    return DEFAULT_VALUES[initialType] ?? null;
+  });
   const [strengthType, setStrengthType] = useState<string>(() =>
     profile.rememberLastValues && profile.lastValues?.strengthType
       ? profile.lastValues.strengthType
       : 'pushup'
   );
-  const [strengthValue, setStrengthValue] = useState<number>(() =>
+  const [strengthValue, setStrengthValue] = useState<number | null>(() =>
     profile.rememberLastValues && profile.lastValues?.strengthValue !== undefined
       ? profile.lastValues.strengthValue
       : DEFAULT_VALUES.pushup
@@ -110,18 +121,31 @@ function App() {
       ? profile.lastValues.coreType
       : 'situp'
   );
-  const [coreValue, setCoreValue] = useState<number>(() =>
-    profile.rememberLastValues && profile.lastValues?.coreValue !== undefined
-      ? profile.lastValues.coreValue
-      : DEFAULT_VALUES.situp
-  );
+  const [coreValue, setCoreValue] = useState<number | null>(() => {
+    const initialType =
+      profile.rememberLastValues && profile.lastValues?.coreType
+        ? profile.lastValues.coreType
+        : 'situp';
+    if (profile.rememberLastValues && profile.lastValues?.coreValue !== undefined) {
+      const savedVal = profile.lastValues.coreValue;
+      if (savedVal === 0 && initialType === 'plank') return null;
+      return savedVal;
+    }
+    return DEFAULT_VALUES[initialType] ?? null;
+  });
   const [waistValue, setWaistValue] = useState<number | null>(() =>
     profile.rememberLastValues && profile.lastValues?.waist !== undefined
       ? profile.lastValues.waist
       : null
   );
 
-  const [whtrValue, setWhtrValue] = useState(DEFAULT_VALUES.whtr);
+  const [whtrValue, setWhtrValue] = useState<number | null>(() => {
+    if (profile.height && profile.height > 0 && waistValue && waistValue > 0 && waistValue < profile.height) {
+      return waistValue / profile.height;
+    }
+    return null;
+  });
+  const [whtrInvalid, setWhtrInvalid] = useState(false);
 
   const gender = profile.gender;
   const ageGroup = profile.ageGroup;
@@ -152,44 +176,58 @@ function App() {
   const walkPassFail = useMemo(() => {
     if (cardioType !== 'walk') return null;
     const threshold = getWalkThreshold(ageGroup, gender);
-    const passed = cardioValue > 0 ? cardioValue <= threshold : null;
+    const passed = cardioValue !== null && cardioValue > 0 ? cardioValue <= threshold : null;
     return { threshold, passed };
   }, [cardioType, cardioValue, ageGroup, gender]);
 
-  const isAllExempt = exemptions.whtr && exemptions.cardio && exemptions.strength && exemptions.core;
+  const evaluation = useMemo(() => evaluateAssessment({
+    exemptions,
+    cardioType,
+    strengthType,
+    coreType,
+    whtrValue,
+    cardioValue,
+    strengthValue,
+    coreValue,
+    whtrScore,
+    cardioScore,
+    strengthScore,
+    coreScore,
+    walkPassed: walkPassFail?.passed ?? null,
+    whtrInvalid,
+  }), [
+    exemptions,
+    cardioType,
+    strengthType,
+    coreType,
+    whtrValue,
+    cardioValue,
+    strengthValue,
+    coreValue,
+    whtrScore,
+    cardioScore,
+    strengthScore,
+    coreScore,
+    walkPassFail,
+    whtrInvalid,
+  ]);
 
-  const cardioMax = exemptions.cardio || cardioType === 'walk' ? 0 : 50;
-  const scoredMax =
-    (exemptions.whtr ? 0 : 20) +
-    cardioMax +
-    (exemptions.strength ? 0 : 15) +
-    (exemptions.core ? 0 : 15);
+  const {
+    isAllExempt,
+    isPassFailOnly,
+    totalScore,
+    missingComponents,
+    invalidComponents,
+    isPass,
+    canSave,
+  } = evaluation;
 
-  const earnedPts =
-    (exemptions.whtr ? 0 : whtrScore) +
-    (exemptions.cardio ? 0 : cardioScore) +
-    (exemptions.strength ? 0 : strengthScore) +
-    (exemptions.core ? 0 : coreScore);
-
-  const isPassFailOnly = !isAllExempt && scoredMax === 0;
-
-  const totalScore = scoredMax > 0
-    ? Math.round(((earnedPts / scoredMax) * 100) * 10) / 10
-    : 0;
-
-  const cardioPass = exemptions.cardio
-    ? true
-    : cardioType === 'walk'
-    ? (walkPassFail?.passed === true)
-    : cardioScore > 0;
-  const strengthPass = exemptions.strength || strengthScore > 0;
-  const corePass = exemptions.core || coreScore > 0;
-
-  const isPass = isAllExempt
-    ? false
-    : isPassFailOnly
-    ? (walkPassFail?.passed === true)
-    : (totalScore >= PASS_THRESHOLD && cardioPass && strengthPass && corePass);
+  const componentDisplayName = (c: AssessmentComponent): string => {
+    if (c === 'whtr') return 'Waist-to-Height Ratio';
+    if (c === 'cardio') return CARDIO_OPTIONS.find(o => o.value === cardioType)?.label ?? 'Cardio';
+    if (c === 'strength') return STRENGTH_OPTIONS.find(o => o.value === strengthType)?.label ?? 'Strength';
+    return CORE_OPTIONS.find(o => o.value === coreType)?.label ?? 'Core';
+  };
 
   const whtrThresholds = useMemo(() => {
     const table = getTable(TABLE_MAP.whtr);
@@ -203,7 +241,7 @@ function App() {
   }, [cardioType, colIdx]);
 
   const hamrLevel = useMemo(() => {
-    if (cardioType !== 'hamr' || cardioValue <= 0) return null;
+    if (cardioType !== 'hamr' || cardioValue === null || cardioValue <= 0) return null;
     return getHamrLevel(cardioValue);
   }, [cardioType, cardioValue]);
 
@@ -225,14 +263,14 @@ function App() {
   // Handle updates to event selections & values
   const handleCardioTypeChange = (type: string) => {
     setCardioType(type);
-    const val = DEFAULT_VALUES[type];
+    const val = DEFAULT_VALUES[type] ?? null;
     setCardioValue(val);
     if (profile.rememberLastValues) {
       updateLastValues({ cardioType: type, cardioValue: val });
     }
   };
 
-  const handleCardioValueChange = (val: number) => {
+  const handleCardioValueChange = (val: number | null) => {
     setCardioValue(val);
     if (profile.rememberLastValues) {
       updateLastValues({ cardioValue: val });
@@ -241,14 +279,14 @@ function App() {
 
   const handleStrengthTypeChange = (type: string) => {
     setStrengthType(type);
-    const val = DEFAULT_VALUES[type];
+    const val = DEFAULT_VALUES[type] ?? null;
     setStrengthValue(val);
     if (profile.rememberLastValues) {
       updateLastValues({ strengthType: type, strengthValue: val });
     }
   };
 
-  const handleStrengthValueChange = (val: number) => {
+  const handleStrengthValueChange = (val: number | null) => {
     setStrengthValue(val);
     if (profile.rememberLastValues) {
       updateLastValues({ strengthValue: val });
@@ -257,14 +295,14 @@ function App() {
 
   const handleCoreTypeChange = (type: string) => {
     setCoreType(type);
-    const val = DEFAULT_VALUES[type];
+    const val = DEFAULT_VALUES[type] ?? null;
     setCoreValue(val);
     if (profile.rememberLastValues) {
       updateLastValues({ coreType: type, coreValue: val });
     }
   };
 
-  const handleCoreValueChange = (val: number) => {
+  const handleCoreValueChange = (val: number | null) => {
     setCoreValue(val);
     if (profile.rememberLastValues) {
       updateLastValues({ coreValue: val });
@@ -277,23 +315,25 @@ function App() {
 
   const handleWaistChange = (waist: number | null) => {
     setWaistValue(waist);
-    if (profile.rememberLastValues && waist !== null) {
+    if (profile.rememberLastValues) {
       updateLastValues({ waist });
     }
   };
 
-  const canSave = !isAllExempt && (isPassFailOnly ? walkPassFail?.passed !== null : (earnedPts > 0 || totalScore > 0));
-
   const handleSave = () => {
+    if (!canSave) return;
     save({
       ageGroup, gender,
-      cardioType, cardioValue,
-      strengthType, strengthValue,
-      coreType, coreValue,
-      whtrValue,
+      cardioType, cardioValue: cardioValue ?? 0,
+      strengthType, strengthValue: strengthValue ?? 0,
+      coreType, coreValue: coreValue ?? 0,
+      whtrValue: whtrValue ?? 0,
       compositeScore: totalScore,
       passed: isPass,
-      whtrScore, cardioScore, strengthScore, coreScore,
+      whtrScore: exemptions.whtr ? 0 : whtrScore,
+      cardioScore: exemptions.cardio ? 0 : cardioScore,
+      strengthScore: exemptions.strength ? 0 : strengthScore,
+      coreScore: exemptions.core ? 0 : coreScore,
       exemptions,
       assessmentType,
     });
@@ -371,6 +411,7 @@ function App() {
 
         <WhtrInput
           onChange={setWhtrValue}
+          onInvalidChange={setWhtrInvalid}
           thresholds={whtrThresholds}
           score={whtrScore}
           heightValue={profile.height}
@@ -449,7 +490,7 @@ function App() {
         />
         {!exemptions.core && coreType === 'plank' && (
           <PlankTimer
-            initialSeconds={coreValue}
+            initialSeconds={coreValue ?? 0}
             onApplyTime={(secs) => handleCoreValueChange(secs)}
           />
         )}
@@ -467,22 +508,41 @@ function App() {
         ) : isPassFailOnly ? (
           <>
             <h2>PASS / FAIL</h2>
-            <div className={`score-status ${walkPassFail?.passed === true ? 'status-pass' : 'status-fail'}`}>
-              {walkPassFail?.passed === true ? 'Satisfactory' : (walkPassFail?.passed === false ? 'Unsatisfactory' : 'Walk Time Required')}
+            <div className={`score-status ${isPass ? 'status-pass' : 'status-fail'}`}>
+              {missingComponents.length > 0
+                ? 'Walk Time Required'
+                : invalidComponents.length > 0
+                ? 'Invalid Walk Time'
+                : walkPassFail?.passed === true
+                ? 'Satisfactory'
+                : 'Unsatisfactory'}
             </div>
           </>
         ) : (
           <>
             <h2>{totalScore.toFixed(1)}</h2>
             <div className={`score-status ${isPass ? (totalScore >= 90 ? 'status-excellent' : 'status-pass') : 'status-fail'}`}>
-              {isPass ? (totalScore >= 90 ? 'Excellent' : 'Satisfactory') : 'Unsatisfactory'}
+              {missingComponents.length > 0
+                ? 'Incomplete'
+                : invalidComponents.length > 0
+                ? 'Invalid Input'
+                : isPass
+                ? (totalScore >= 90 ? 'Excellent' : 'Satisfactory')
+                : 'Unsatisfactory'}
             </div>
           </>
         )}
         <div className="score-breakdown">
           <div className={`component-score ${exemptions.whtr ? 'component-exempt' : ''}`}>
             <span className="component-label">Waist-to-Height Ratio (WHtR):</span>
-            <span className="component-value">{exemptions.whtr ? 'Exempt' : `${whtrScore.toFixed(1)} / 20`}</span>
+            <span className="component-value">
+              {exemptions.whtr ? 'Exempt' : (
+                <>
+                  {`${whtrScore.toFixed(1)} / 20`}
+                  {missingComponents.includes('whtr') && <span className="component-missing-tag">Blank</span>}
+                </>
+              )}
+            </span>
           </div>
           <div className={`component-score ${exemptions.cardio ? 'component-exempt' : ''}`}>
             <span className="component-label">Cardio ({CARDIO_OPTIONS.find(o => o.value === cardioType)?.label ?? 'Run'}):</span>
@@ -490,19 +550,60 @@ function App() {
               {exemptions.cardio
                 ? 'Exempt'
                 : cardioType === 'walk'
-                ? (walkPassFail?.passed === true ? 'Pass' : walkPassFail?.passed === false ? 'Fail' : 'Walk (P/F)')
-                : `${cardioScore.toFixed(1)} / 50`}
+                ? (walkPassFail?.passed === true ? 'Pass' : walkPassFail?.passed === false ? 'Fail' : (
+                  <>
+                    Required
+                    <span className="component-missing-tag">Blank</span>
+                  </>
+                ))
+                : (
+                  <>
+                    {`${cardioScore.toFixed(1)} / 50`}
+                    {missingComponents.includes('cardio') && <span className="component-missing-tag">Blank</span>}
+                  </>
+                )}
             </span>
           </div>
           <div className={`component-score ${exemptions.strength ? 'component-exempt' : ''}`}>
             <span className="component-label">Strength ({STRENGTH_OPTIONS.find(o => o.value === strengthType)?.label ?? 'Push-ups'}):</span>
-            <span className="component-value">{exemptions.strength ? 'Exempt' : `${strengthScore.toFixed(1)} / 15`}</span>
+            <span className="component-value">
+              {exemptions.strength ? 'Exempt' : (
+                <>
+                  {`${strengthScore.toFixed(1)} / 15`}
+                  {missingComponents.includes('strength') && <span className="component-missing-tag">Blank</span>}
+                </>
+              )}
+            </span>
           </div>
           <div className={`component-score ${exemptions.core ? 'component-exempt' : ''}`}>
             <span className="component-label">Core ({CORE_OPTIONS.find(o => o.value === coreType)?.label ?? 'Core'}):</span>
-            <span className="component-value">{exemptions.core ? 'Exempt' : `${coreScore.toFixed(1)} / 15`}</span>
+            <span className="component-value">
+              {exemptions.core ? 'Exempt' : (
+                <>
+                  {`${coreScore.toFixed(1)} / 15`}
+                  {missingComponents.includes('core') && <span className="component-missing-tag">Blank</span>}
+                </>
+              )}
+            </span>
           </div>
         </div>
+
+        {!isAllExempt && (missingComponents.length > 0 || invalidComponents.length > 0) && (
+          <div className="incomplete-warning" role="alert">
+            {missingComponents.length > 0 && (
+              <p>
+                <strong>Required:</strong> Enter a number or check Exempt for{' '}
+                {missingComponents.map(componentDisplayName).join(', ')}. Blank non-exempt events are scored as 0.
+              </p>
+            )}
+            {invalidComponents.length > 0 && (
+              <p>
+                <strong>Invalid value{invalidComponents.length > 1 ? 's' : ''}:</strong> Fix{' '}
+                {invalidComponents.map(componentDisplayName).join(', ')} before saving.
+              </p>
+            )}
+          </div>
+        )}
 
         <div className="assessment-type-container">
           <div className="assessment-type-header">

@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import {
   TIME_BASED_EVENTS,
   validateEvent,
@@ -21,8 +21,8 @@ interface EventInputProps {
   options?: EventOption[];
   selectedType: string;
   onTypeChange?: (type: string) => void;
-  value: number;
-  onChange: (val: number) => void;
+  value: number | null;
+  onChange: (val: number | null) => void;
   placeholder?: string;
   thresholds?: KeyThresholds | null;
   valueType?: string;
@@ -37,19 +37,41 @@ interface EventInputProps {
 function TimeInput({
   value,
   onChange,
-  onTouch,
+  hasError,
 }: {
-  value: number;
-  onChange: (v: number) => void;
-  onTouch: () => void;
+  value: number | null;
+  onChange: (v: number | null) => void;
+  hasError?: boolean;
 }) {
-  const [minsRaw, setMinsRaw] = useState(() => value > 0 ? String(Math.floor(value / 60)) : '');
-  const [secsRaw, setSecsRaw] = useState(() => value > 0 ? String(value % 60).padStart(2, '0') : '');
+  const [minsRaw, setMinsRaw] = useState(() => value !== null && value >= 0 ? String(Math.floor(value / 60)) : '');
+  const [secsRaw, setSecsRaw] = useState(() => value !== null && value >= 0 ? String(value % 60).padStart(2, '0') : '');
+  const [prevValue, setPrevValue] = useState(value);
+
+  if (prevValue !== value) {
+    setPrevValue(value);
+    const isBlank = minsRaw.trim() === '' && secsRaw.trim() === '';
+    const currentVal = isBlank
+      ? null
+      : (parseInt(minsRaw, 10) || 0) * 60 + (parseInt(secsRaw, 10) || 0);
+    if (value !== currentVal) {
+      if (value === null) {
+        setMinsRaw('');
+        setSecsRaw('');
+      } else {
+        setMinsRaw(String(Math.floor(value / 60)));
+        setSecsRaw(String(value % 60).padStart(2, '0'));
+      }
+    }
+  }
 
   const update = (m: string, s: string) => {
-    const mNum = parseInt(m) || 0;
-    const sNum = parseInt(s) || 0;
-    onChange(mNum * 60 + sNum);
+    if (m.trim() === '' && s.trim() === '') {
+      onChange(null);
+      return;
+    }
+    const mNum = parseInt(m, 10);
+    const sNum = parseInt(s, 10);
+    onChange((isNaN(mNum) ? 0 : mNum) * 60 + (isNaN(sNum) ? 0 : sNum));
   };
 
   return (
@@ -58,8 +80,9 @@ function TimeInput({
         type="number"
         min={0}
         value={minsRaw}
+        className={hasError ? 'input-invalid' : undefined}
+        aria-invalid={hasError}
         onChange={(e) => {
-          onTouch();
           setMinsRaw(e.target.value);
           update(e.target.value, secsRaw);
         }}
@@ -72,8 +95,9 @@ function TimeInput({
         min={0}
         max={59}
         value={secsRaw}
+        className={hasError ? 'input-invalid' : undefined}
+        aria-invalid={hasError}
         onChange={(e) => {
-          onTouch();
           let val = e.target.value;
           if (val.length > 2) val = val.slice(-2);
           setSecsRaw(val);
@@ -92,37 +116,40 @@ function TimeInput({
 function HamrDualInput({
   value,
   onChange,
-  onTouch,
+  hasError,
 }: {
-  value: number;
-  onChange: (val: number) => void;
-  onTouch: () => void;
+  value: number | null;
+  onChange: (val: number | null) => void;
+  hasError?: boolean;
 }) {
-  const levelInfo = getHamrLevel(value) || { level: 1, shuttle: 1, totalInLevel: 7 };
-  const [totalStr, setTotalStr] = useState(() => (value > 0 ? String(value) : ''));
-  const [currentLevel, setCurrentLevel] = useState(levelInfo.level);
-  const [currentShuttle, setCurrentShuttle] = useState(levelInfo.shuttle);
+  const initialInfo = getHamrLevel(value);
+  const [totalStr, setTotalStr] = useState(() => (value !== null ? String(value) : ''));
+  const [currentLevel, setCurrentLevel] = useState<number>(initialInfo?.level ?? 1);
+  const [currentShuttle, setCurrentShuttle] = useState<number>(initialInfo?.shuttle ?? 1);
+  const [prevValue, setPrevValue] = useState(value);
 
-  useEffect(() => {
-    if (value > 0) {
-      setTotalStr(String(value));
-      const info = getHamrLevel(value);
-      if (info) {
-        setCurrentLevel(info.level);
-        setCurrentShuttle(info.shuttle);
-      }
-    } else {
-      setTotalStr('');
-      setCurrentLevel(1);
-      setCurrentShuttle(1);
+  if (prevValue !== value) {
+    setPrevValue(value);
+    const parsed = totalStr.trim() === '' ? null : parseInt(totalStr, 10);
+    const normalizedParsed = parsed !== null && !isNaN(parsed) ? parsed : null;
+    if (value !== normalizedParsed) {
+      setTotalStr(value !== null ? String(value) : '');
     }
-  }, [value]);
+    const info = getHamrLevel(value);
+    if (info) {
+      setCurrentLevel(info.level);
+      setCurrentShuttle(info.shuttle);
+    }
+  }
 
   const handleTotalChange = (str: string) => {
-    onTouch();
     setTotalStr(str);
+    if (str.trim() === '') {
+      onChange(null);
+      return;
+    }
     const num = parseInt(str, 10);
-    if (!isNaN(num) && num > 0) {
+    if (!isNaN(num)) {
       onChange(num);
       const info = getHamrLevel(num);
       if (info) {
@@ -130,30 +157,43 @@ function HamrDualInput({
         setCurrentShuttle(info.shuttle);
       }
     } else {
-      onChange(0);
+      onChange(null);
     }
   };
 
-  const handleLevelChange = (lvl: number) => {
-    onTouch();
+  const handleLevelChange = (raw: string) => {
+    if (raw === '') {
+      setTotalStr('');
+      onChange(null);
+      return;
+    }
+    const lvl = Number(raw);
     setCurrentLevel(lvl);
     const maxInLvl = getMaxShuttlesInLevel(lvl);
-    const shuttle = Math.min(currentShuttle, maxInLvl);
+    const shuttle = value !== null && value > 0 ? Math.min(currentShuttle, maxInLvl) : 1;
     setCurrentShuttle(shuttle);
     const total = getHamrShuttles(lvl, shuttle);
     setTotalStr(String(total));
     onChange(total);
   };
 
-  const handleShuttleChange = (shuttle: number) => {
-    onTouch();
+  const handleShuttleChange = (raw: string) => {
+    if (raw === '') {
+      setTotalStr('');
+      onChange(null);
+      return;
+    }
+    const shuttle = Number(raw);
+    const lvl = value !== null && value > 0 ? currentLevel : 1;
+    setCurrentLevel(lvl);
     setCurrentShuttle(shuttle);
-    const total = getHamrShuttles(currentLevel, shuttle);
+    const total = getHamrShuttles(lvl, shuttle);
     setTotalStr(String(total));
     onChange(total);
   };
 
-  const maxInCurrentLvl = getMaxShuttlesInLevel(currentLevel);
+  const hasValidLevel = value !== null && value > 0;
+  const maxInCurrentLvl = getMaxShuttlesInLevel(hasValidLevel ? currentLevel : 1);
 
   return (
     <div className="hamr-dual-input-container">
@@ -166,9 +206,9 @@ function HamrDualInput({
             max={200}
             value={totalStr}
             onChange={(e) => handleTotalChange(e.target.value)}
-            onFocus={() => { if (totalStr === '0') setTotalStr(''); }}
             placeholder="e.g. 50"
-            className="hamr-total-input"
+            className={`hamr-total-input${hasError ? ' input-invalid' : ''}`}
+            aria-invalid={hasError}
             aria-label="Total HAMR Shuttles"
           />
         </div>
@@ -182,11 +222,12 @@ function HamrDualInput({
           <label className="hamr-input-sublabel">Level &amp; Shuttle</label>
           <div className="hamr-selectors-row">
             <select
-              className="hamr-select"
-              value={currentLevel}
-              onChange={(e) => handleLevelChange(Number(e.target.value))}
+              className={`hamr-select${hasError ? ' input-invalid' : ''}`}
+              value={hasValidLevel ? currentLevel : ''}
+              onChange={(e) => handleLevelChange(e.target.value)}
               aria-label="HAMR Level"
             >
+              {!hasValidLevel && <option value="">Level</option>}
               {HAMR_LEVELS.map((lvl) => (
                 <option key={lvl.level} value={lvl.level}>
                   Level {lvl.level}
@@ -195,11 +236,12 @@ function HamrDualInput({
             </select>
             <span className="hamr-separator">·</span>
             <select
-              className="hamr-select"
-              value={currentShuttle}
-              onChange={(e) => handleShuttleChange(Number(e.target.value))}
+              className={`hamr-select${hasError ? ' input-invalid' : ''}`}
+              value={hasValidLevel ? currentShuttle : ''}
+              onChange={(e) => handleShuttleChange(e.target.value)}
               aria-label="Shuttle in Level"
             >
+              {!hasValidLevel && <option value="">Shuttle</option>}
               {Array.from({ length: maxInCurrentLvl }, (_, i) => i + 1).map((s) => (
                 <option key={s} value={s}>
                   Shuttle {s} / {maxInCurrentLvl}
@@ -214,7 +256,7 @@ function HamrDualInput({
 }
 
 function scoreColorClass(score: number, thresholds: KeyThresholds): string {
-  if (score <= 0) return 'score-none';
+  if (score <= 0) return 'score-fail';
   if (score >= thresholds.max.pts)  return 'highlight-max';
   if (score >= thresholds.good.pts) return 'highlight-good';
   if (score >= thresholds.min.pts)  return 'highlight-min';
@@ -222,7 +264,7 @@ function scoreColorClass(score: number, thresholds: KeyThresholds): string {
 }
 
 function scoreTierClass(score: number, thresholds: KeyThresholds): string {
-  if (score <= 0) return 'tier-none';
+  if (score <= 0) return 'tier-fail';
   if (score >= thresholds.max.pts)  return 'tier-max';
   if (score >= thresholds.good.pts) return 'tier-good';
   if (score >= thresholds.min.pts)  return 'tier-min';
@@ -247,16 +289,20 @@ export function EventInput({
   exempt = false,
   onToggleExempt,
 }: EventInputProps) {
-  const [touched, setTouched] = useState(false);
-  const [rawInput, setRawInput] = useState(() => value > 0 ? String(value) : '');
+  const [rawInput, setRawInput] = useState(() => (value !== null ? String(value) : ''));
+  const [prevValue, setPrevValue] = useState(value);
 
-  // Keep rawInput in sync with value prop (e.g. when switching event types)
-  useEffect(() => {
-    setRawInput(value > 0 ? String(value) : '');
-  }, [value]);
+  if (prevValue !== value) {
+    setPrevValue(value);
+    const parsed = rawInput.trim() === '' ? null : Number(rawInput);
+    const normalizedParsed = parsed !== null && !isNaN(parsed) ? parsed : null;
+    if (value !== normalizedParsed) {
+      setRawInput(value !== null ? String(value) : '');
+    }
+  }
 
   const timeBased = TIME_BASED_EVENTS.includes(selectedType);
-  const error = touched ? validateEvent(selectedType, value) : null;
+  const error = exempt ? null : validateEvent(selectedType, value, exempt);
   const labelId = `label-${sectionLabel.toLowerCase().replace(/\W+/g, '-')}`;
 
   return (
@@ -291,24 +337,23 @@ export function EventInput({
       )}
 
       {timeBased ? (
-        <TimeInput key={selectedType} value={value} onChange={onChange} onTouch={() => setTouched(true)} />
+        <TimeInput key={selectedType} value={value} onChange={onChange} hasError={!!error} />
       ) : selectedType === 'hamr' ? (
-        <HamrDualInput key="hamr-dual" value={value} onChange={onChange} onTouch={() => setTouched(true)} />
+        <HamrDualInput key="hamr-dual" value={value} onChange={onChange} hasError={!!error} />
       ) : (
         <input
           type="number"
           placeholder={placeholder ?? 'Enter value'}
           value={rawInput}
+          className={error ? 'input-invalid' : undefined}
           onChange={(e) => {
-            setTouched(true);
-            setRawInput(e.target.value);
-            const num = Number(e.target.value);
-            onChange(isNaN(num) ? 0 : num);
-          }}
-          onBlur={() => setTouched(true)}
-          onFocus={() => {
-            if (rawInput === '0') {
-              setRawInput('');
+            const str = e.target.value;
+            setRawInput(str);
+            if (str.trim() === '') {
+              onChange(null);
+            } else {
+              const num = Number(str);
+              onChange(isNaN(num) ? null : num);
             }
           }}
           aria-label={placeholder}
@@ -345,7 +390,7 @@ export function EventInput({
             <div className={`threshold-item threshold-item-you ${scoreTierClass(score, thresholds)}`}>
               <span className="threshold-label">You</span>
               <span className={`threshold-val ${scoreColorClass(score, thresholds)}`}>
-                {score > 0 ? `${score} pts` : '—'}
+                {`${score} pts`}
               </span>
             </div>
           )}
@@ -360,10 +405,10 @@ export function EventInput({
               ≤ {formatValue(walkPassFail.threshold, 'walk')}
             </span>
           </div>
-          <div className={`threshold-item threshold-item-you ${walkPassFail.passed === null ? 'tier-none' : walkPassFail.passed ? 'tier-max' : 'tier-fail'}`}>
+          <div className={`threshold-item threshold-item-you ${walkPassFail.passed === true ? 'tier-max' : 'tier-fail'}`}>
             <span className="threshold-label">You</span>
-            <span className={`threshold-val ${walkPassFail.passed === null ? 'score-none' : walkPassFail.passed ? 'highlight-max' : 'score-fail'}`}>
-              {walkPassFail.passed === null ? '—' : walkPassFail.passed ? 'PASS' : 'FAIL'}
+            <span className={`threshold-val ${walkPassFail.passed === true ? 'highlight-max' : 'score-fail'}`}>
+              {walkPassFail.passed === null ? 'Required' : walkPassFail.passed ? 'PASS' : 'FAIL'}
             </span>
           </div>
         </div>

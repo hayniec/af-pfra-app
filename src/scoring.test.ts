@@ -4,8 +4,10 @@ import type { ScoringTable } from './types';
 import {
   AGE_GROUPS,
   TABLE_MAP,
+  REQUIRED_VALUE_MESSAGE,
   getColIdx,
   calculateScore,
+  evaluateAssessment,
   getKeyThresholds,
   getValueForScore,
   formatValue,
@@ -16,6 +18,7 @@ import {
   getHamrShuttles,
   getMaxShuttlesInLevel,
 } from './scoring';
+import { DEFAULT_EXEMPTIONS } from './types';
 
 const scoringData = rawScoringData as ScoringTable[];
 const getTable = (id: number) => scoringData.find(t => t.id === id)!;
@@ -95,6 +98,14 @@ describe('calculateScore — WHtR (lower is better)', () => {
   it('returns 20 pts for WHtR well below max threshold', () => {
     expect(calculateScore(table, colIdx, 0.30)).toBe(20);
   });
+
+  it('returns 0 pts (not max) when WHtR is blank, 0, negative, or NaN', () => {
+    expect(calculateScore(table, colIdx, 0)).toBe(0);
+    expect(calculateScore(table, colIdx, null)).toBe(0);
+    expect(calculateScore(table, colIdx, undefined)).toBe(0);
+    expect(calculateScore(table, colIdx, -0.45)).toBe(0);
+    expect(calculateScore(table, colIdx, Number.NaN)).toBe(0);
+  });
 });
 
 // ---- calculateScore (Push-ups — higher is better) ----
@@ -154,6 +165,14 @@ describe('calculateScore — 2 Mile Run', () => {
 
   it('returns 35.0 pts for 20:44 (1244 seconds) (male, 30-34)', () => {
     expect(calculateScore(table, colIdxMale30, 1244)).toBe(35.0);
+  });
+
+  it('returns 0 pts (not max) when run time is blank, 0, negative, or NaN', () => {
+    expect(calculateScore(table, colIdxMale30, 0)).toBe(0);
+    expect(calculateScore(table, colIdxMale30, null)).toBe(0);
+    expect(calculateScore(table, colIdxMale30, undefined)).toBe(0);
+    expect(calculateScore(table, colIdxMale30, -60)).toBe(0);
+    expect(calculateScore(table, colIdxMale30, Number.NaN)).toBe(0);
   });
 });
 
@@ -237,6 +256,163 @@ describe('validateEvent', () => {
   it('includes formatted times in error message for time-based events', () => {
     const err = validateEvent('run', 100);
     expect(err).toContain(':');
+  });
+
+  it('requires a value or Exempt when score is blank (null/undefined) and not exempt', () => {
+    expect(validateEvent('run', null)).toBe(REQUIRED_VALUE_MESSAGE);
+    expect(validateEvent('hamr', null)).toBe(REQUIRED_VALUE_MESSAGE);
+    expect(validateEvent('walk', null)).toBe(REQUIRED_VALUE_MESSAGE);
+    expect(validateEvent('pushup', null)).toBe(REQUIRED_VALUE_MESSAGE);
+    expect(validateEvent('situp', undefined)).toBe(REQUIRED_VALUE_MESSAGE);
+    expect(validateEvent('plank', null)).toBe(REQUIRED_VALUE_MESSAGE);
+    expect(validateEvent('whtr', null)).toBe(REQUIRED_VALUE_MESSAGE);
+  });
+
+  it('allows blank value when exempt is true', () => {
+    expect(validateEvent('run', null, true)).toBeNull();
+    expect(validateEvent('walk', null, true)).toBeNull();
+    expect(validateEvent('pushup', null, true)).toBeNull();
+    expect(validateEvent('whtr', null, true)).toBeNull();
+  });
+
+  it('flags 0 seconds as out of range for run and walk', () => {
+    expect(validateEvent('run', 0)).toContain(':');
+    expect(validateEvent('walk', 0)).toContain(':');
+  });
+});
+
+// ---- evaluateAssessment (blank / missing / zero / exempt behavior) ----
+
+describe('evaluateAssessment — blank and missing score handling', () => {
+  const fullPassingInput = {
+    exemptions: DEFAULT_EXEMPTIONS,
+    cardioType: 'run',
+    strengthType: 'pushup',
+    coreType: 'situp',
+    whtrValue: 0.48,
+    cardioValue: 840,
+    strengthValue: 50,
+    coreValue: 50,
+    whtrScore: 20,
+    cardioScore: 45,
+    strengthScore: 15,
+    coreScore: 15,
+    walkPassed: null,
+  };
+
+  it('passes and allows saving when all non-exempt scores are entered validly', () => {
+    const res = evaluateAssessment(fullPassingInput);
+    expect(res.totalScore).toBe(95);
+    expect(res.missingComponents).toEqual([]);
+    expect(res.invalidComponents).toEqual([]);
+    expect(res.isPass).toBe(true);
+    expect(res.canSave).toBe(true);
+  });
+
+  it('treats blank WHtR as 0 pts and blocks pass/save unless exempt', () => {
+    const res = evaluateAssessment({
+      ...fullPassingInput,
+      whtrValue: null,
+      whtrScore: 0,
+    });
+    expect(res.earnedPts).toBe(75);
+    expect(res.totalScore).toBe(75);
+    expect(res.missingComponents).toEqual(['whtr']);
+    expect(res.isPass).toBe(false);
+    expect(res.canSave).toBe(false);
+
+    const exemptRes = evaluateAssessment({
+      ...fullPassingInput,
+      exemptions: { ...DEFAULT_EXEMPTIONS, whtr: true },
+      whtrValue: null,
+      whtrScore: 0,
+    });
+    expect(exemptRes.missingComponents).toEqual([]);
+    expect(exemptRes.totalScore).toBe(93.8);
+    expect(exemptRes.isPass).toBe(true);
+    expect(exemptRes.canSave).toBe(true);
+  });
+
+  it('treats blank Run as 0 pts and requires a number or Exempt', () => {
+    const res = evaluateAssessment({
+      ...fullPassingInput,
+      cardioValue: null,
+      cardioScore: 0,
+    });
+    expect(res.earnedPts).toBe(50);
+    expect(res.totalScore).toBe(50);
+    expect(res.missingComponents).toEqual(['cardio']);
+    expect(res.isPass).toBe(false);
+    expect(res.canSave).toBe(false);
+
+    const exemptRes = evaluateAssessment({
+      ...fullPassingInput,
+      exemptions: { ...DEFAULT_EXEMPTIONS, cardio: true },
+      cardioValue: null,
+      cardioScore: 0,
+    });
+    expect(exemptRes.missingComponents).toEqual([]);
+    expect(exemptRes.totalScore).toBe(100);
+    expect(exemptRes.isPass).toBe(true);
+    expect(exemptRes.canSave).toBe(true);
+  });
+
+  it('distinguishes blank reps (cannot save) from explicit 0 reps (0 pts, can save)', () => {
+    const blankStrength = evaluateAssessment({
+      ...fullPassingInput,
+      strengthValue: null,
+      strengthScore: 0,
+    });
+    expect(blankStrength.missingComponents).toEqual(['strength']);
+    expect(blankStrength.isPass).toBe(false);
+    expect(blankStrength.canSave).toBe(false);
+
+    const zeroStrength = evaluateAssessment({
+      ...fullPassingInput,
+      strengthValue: 0,
+      strengthScore: 0,
+    });
+    expect(zeroStrength.missingComponents).toEqual([]);
+    expect(zeroStrength.invalidComponents).toEqual([]);
+    expect(zeroStrength.earnedPts).toBe(80);
+    expect(zeroStrength.strengthPass).toBe(false);
+    expect(zeroStrength.isPass).toBe(false);
+    expect(zeroStrength.canSave).toBe(true);
+  });
+
+  it('blocks saving when Walk is selected and blank unless exempt', () => {
+    const blankWalk = evaluateAssessment({
+      ...fullPassingInput,
+      cardioType: 'walk',
+      cardioValue: null,
+      cardioScore: 0,
+      walkPassed: null,
+    });
+    expect(blankWalk.missingComponents).toEqual(['cardio']);
+    expect(blankWalk.isPass).toBe(false);
+    expect(blankWalk.canSave).toBe(false);
+  });
+
+  it('blocks saving when any component has an invalid value', () => {
+    const invalidRun = evaluateAssessment({
+      ...fullPassingInput,
+      cardioValue: 100,
+      cardioScore: 50,
+    });
+    expect(invalidRun.invalidComponents).toEqual(['cardio']);
+    expect(invalidRun.isPass).toBe(false);
+    expect(invalidRun.canSave).toBe(false);
+
+    const invalidWhtr = evaluateAssessment({
+      ...fullPassingInput,
+      whtrValue: null,
+      whtrScore: 0,
+      whtrInvalid: true,
+    });
+    expect(invalidWhtr.invalidComponents).toEqual(['whtr']);
+    expect(invalidWhtr.missingComponents).toEqual([]);
+    expect(invalidWhtr.isPass).toBe(false);
+    expect(invalidWhtr.canSave).toBe(false);
   });
 });
 

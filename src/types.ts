@@ -59,13 +59,13 @@ export interface KeyThresholds {
 }
 
 export interface LastAssessmentValues {
-  waist?: number;
+  waist?: number | null;
   cardioType?: string;
-  cardioValue?: number;
+  cardioValue?: number | null;
   strengthType?: string;
-  strengthValue?: number;
+  strengthValue?: number | null;
   coreType?: string;
-  coreValue?: number;
+  coreValue?: number | null;
 }
 
 export interface UserProfile {

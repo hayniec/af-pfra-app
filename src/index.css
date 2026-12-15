@@ -514,6 +514,69 @@ option {
   font-weight: 500;
 }
 
+input.input-invalid,
+select.input-invalid {
+  border-color: rgba(239, 68, 68, 0.7);
+}
+
+input.input-invalid:focus,
+select.input-invalid:focus {
+  border-color: var(--accent-red);
+}
+
+[data-theme="outdoor"] input.input-invalid,
+[data-theme="outdoor"] select.input-invalid {
+  border-color: #dc2626;
+}
+
+.component-missing-tag {
+  display: inline-block;
+  margin-left: 0.45rem;
+  padding: 0.1rem 0.4rem;
+  font-size: 0.68rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.4px;
+  border-radius: 4px;
+  background: rgba(239, 68, 68, 0.25);
+  color: #fecaca;
+  border: 1px solid rgba(254, 202, 202, 0.35);
+  vertical-align: middle;
+}
+
+[data-theme="outdoor"] .component-missing-tag {
+  background: #fee2e2;
+  color: #b91c1c;
+  border-color: #fca5a5;
+}
+
+.incomplete-warning {
+  margin-top: 1rem;
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  text-align: left;
+  font-size: 0.85rem;
+  line-height: 1.45;
+  color: #fef3c7;
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(254, 202, 202, 0.4);
+}
+
+.incomplete-warning p + p {
+  margin-top: 0.4rem;
+}
+
+[data-theme="outdoor"] .incomplete-warning {
+  background: #fef2f2;
+  color: #991b1b;
+  border-color: #fca5a5;
+}
+
+[data-theme="outdoor"] .save-btn:disabled {
+  background: #e2e8f0;
+  color: #64748b;
+}
+
 /* =====================
    HAMR LEVEL BADGE
    ===================== */

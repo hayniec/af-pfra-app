@@ -1,4 +1,4 @@
-import type { ScoringTable, KeyThresholds } from './types';
+import type { ScoringTable, KeyThresholds, Exemptions } from './types';
 
 export const AGE_GROUPS = [
   '<25', '25-29', '30-34', '35-39', '40-44', '45-49', '50-54', '55-59', '60+',
@@ -38,9 +38,9 @@ export const EVENT_RANGES: Record<string, { min: number; max: number }> = {
   walk:        { min: 600,  max: 1800 },  // 10:00 – 30:00
 };
 
-/** Default input values. Time-based values are in seconds. */
-export const DEFAULT_VALUES: Record<string, number> = {
-  whtr:        0.50,
+/** Default input values. Time-based values are in seconds. Null means start blank. */
+export const DEFAULT_VALUES: Record<string, number | null> = {
+  whtr:        null,  // start empty until height & waist entered
   run:         840,   // 14:00
   hamr:        50,
   pushup:      45,
@@ -48,7 +48,7 @@ export const DEFAULT_VALUES: Record<string, number> = {
   situp:       50,
   crunches:    50,
   plank:       180,   // 3:00
-  walk:        0,     // start empty
+  walk:        null,  // start empty
 };
 
 // ---- Walk standards (Table 3.1, DAFMAN 36-2905) ----
@@ -97,8 +97,8 @@ export const HAMR_LEVELS = [
   { level: 15, start: 143, end: 155 },
 ] as const;
 
-export function getHamrLevel(shuttles: number): { level: number; shuttle: number; totalInLevel: number } | null {
-  if (shuttles <= 0) return null;
+export function getHamrLevel(shuttles: number | null | undefined): { level: number; shuttle: number; totalInLevel: number } | null {
+  if (shuttles === null || shuttles === undefined || !Number.isFinite(shuttles) || shuttles <= 0) return null;
   for (const lvl of HAMR_LEVELS) {
     if (shuttles >= lvl.start && shuttles <= lvl.end) {
       return {
@@ -155,7 +155,14 @@ export function getColIdx(ageGroup: string, gender: string): number {
   return Math.max(0, ageIdx) * 2 + (gender === 'female' ? 1 : 0);
 }
 
-export function calculateScore(table: ScoringTable, colIdx: number, value: number): number {
+export function calculateScore(
+  table: ScoringTable,
+  colIdx: number,
+  value: number | null | undefined,
+): number {
+  if (value === null || value === undefined || !Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
   const sortedRows = [...table.rows].sort((a, b) => b.score - a.score);
   for (const row of sortedRows) {
     const threshold = row.values[colIdx];
@@ -189,6 +196,7 @@ export function getKeyThresholds(table: ScoringTable, colIdx: number): KeyThresh
 }
 
 export function formatValue(val: number, type: string): string {
+  if (!Number.isFinite(val)) return '—';
   if (TIME_BASED_EVENTS.includes(type)) {
     const mins = Math.floor(val / 60);
     const secs = val % 60;
@@ -199,8 +207,10 @@ export function formatValue(val: number, type: string): string {
 }
 
 /** Returns pace per mile for a 2-mile AF run, or null if no time entered. */
-export function getRunPace(totalSeconds: number): { perMile: string } | null {
-  if (totalSeconds <= 0) return null;
+export function getRunPace(totalSeconds: number | null | undefined): { perMile: string } | null {
+  if (totalSeconds === null || totalSeconds === undefined || !Number.isFinite(totalSeconds) || totalSeconds <= 0) {
+    return null;
+  }
   return { perMile: formatValue(Math.round(totalSeconds / 2), 'run') };
 }
 
@@ -218,9 +228,19 @@ export function getValueForScore(
   return qualifying.length > 0 ? qualifying[0].values[colIdx] : null;
 }
 
-export function validateEvent(type: string, value: number): string | null {
+export const REQUIRED_VALUE_MESSAGE = 'Enter a value or check Exempt';
+
+export function validateEvent(
+  type: string,
+  value: number | null | undefined,
+  exempt = false,
+): string | null {
+  if (exempt) return null;
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return REQUIRED_VALUE_MESSAGE;
+  }
   const range = EVENT_RANGES[type];
-  if (!range || value === 0) return null;
+  if (!range) return null;
   if (value < range.min || value > range.max) {
     if (TIME_BASED_EVENTS.includes(type)) {
       const fmtMin = formatValue(range.min, type);
@@ -230,4 +250,162 @@ export function validateEvent(type: string, value: number): string | null {
     return `Must be between ${range.min} and ${range.max}`;
   }
   return null;
+}
+
+export type AssessmentComponent = keyof Exemptions;
+
+export interface AssessmentEvaluationInput {
+  exemptions: Exemptions;
+  cardioType: string;
+  strengthType: string;
+  coreType: string;
+  whtrValue: number | null;
+  cardioValue: number | null;
+  strengthValue: number | null;
+  coreValue: number | null;
+  whtrScore: number;
+  cardioScore: number;
+  strengthScore: number;
+  coreScore: number;
+  walkPassed: boolean | null;
+  whtrInvalid?: boolean;
+}
+
+export interface AssessmentEvaluation {
+  isAllExempt: boolean;
+  isPassFailOnly: boolean;
+  scoredMax: number;
+  earnedPts: number;
+  totalScore: number;
+  cardioPass: boolean;
+  strengthPass: boolean;
+  corePass: boolean;
+  missingComponents: AssessmentComponent[];
+  invalidComponents: AssessmentComponent[];
+  isPass: boolean;
+  canSave: boolean;
+}
+
+export function evaluateAssessment({
+  exemptions,
+  cardioType,
+  strengthType,
+  coreType,
+  whtrValue,
+  cardioValue,
+  strengthValue,
+  coreValue,
+  whtrScore,
+  cardioScore,
+  strengthScore,
+  coreScore,
+  walkPassed,
+  whtrInvalid = false,
+}: AssessmentEvaluationInput): AssessmentEvaluation {
+  const isAllExempt = exemptions.whtr && exemptions.cardio && exemptions.strength && exemptions.core;
+
+  const missingComponents: AssessmentComponent[] = [];
+  const invalidComponents: AssessmentComponent[] = [];
+
+  if (!exemptions.whtr) {
+    if (whtrInvalid) {
+      invalidComponents.push('whtr');
+    } else if (whtrValue === null || !Number.isFinite(whtrValue) || whtrValue <= 0) {
+      missingComponents.push('whtr');
+    }
+  }
+
+  if (!exemptions.cardio) {
+    if (cardioValue === null || !Number.isFinite(cardioValue)) {
+      missingComponents.push('cardio');
+    } else if (validateEvent(cardioType, cardioValue, false) !== null) {
+      invalidComponents.push('cardio');
+    }
+  }
+
+  if (!exemptions.strength) {
+    if (strengthValue === null || !Number.isFinite(strengthValue)) {
+      missingComponents.push('strength');
+    } else if (validateEvent(strengthType, strengthValue, false) !== null) {
+      invalidComponents.push('strength');
+    }
+  }
+
+  if (!exemptions.core) {
+    if (coreValue === null || !Number.isFinite(coreValue)) {
+      missingComponents.push('core');
+    } else if (validateEvent(coreType, coreValue, false) !== null) {
+      invalidComponents.push('core');
+    }
+  }
+
+  const cardioMax = exemptions.cardio || cardioType === 'walk' ? 0 : 50;
+  const scoredMax =
+    (exemptions.whtr ? 0 : 20) +
+    cardioMax +
+    (exemptions.strength ? 0 : 15) +
+    (exemptions.core ? 0 : 15);
+
+  const effectiveWhtrScore =
+    exemptions.whtr || whtrInvalid || whtrValue === null || !Number.isFinite(whtrValue) || whtrValue <= 0
+      ? 0
+      : whtrScore;
+  const effectiveCardioScore =
+    exemptions.cardio || cardioType === 'walk' || cardioValue === null || !Number.isFinite(cardioValue)
+      ? 0
+      : cardioScore;
+  const effectiveStrengthScore =
+    exemptions.strength || strengthValue === null || !Number.isFinite(strengthValue)
+      ? 0
+      : strengthScore;
+  const effectiveCoreScore =
+    exemptions.core || coreValue === null || !Number.isFinite(coreValue)
+      ? 0
+      : coreScore;
+
+  const earnedPts =
+    effectiveWhtrScore +
+    effectiveCardioScore +
+    effectiveStrengthScore +
+    effectiveCoreScore;
+
+  const isPassFailOnly = !isAllExempt && scoredMax === 0;
+
+  const totalScore = scoredMax > 0
+    ? Math.round(((earnedPts / scoredMax) * 100) * 10) / 10
+    : 0;
+
+  const cardioPass = exemptions.cardio
+    ? true
+    : cardioType === 'walk'
+    ? (walkPassed === true)
+    : effectiveCardioScore > 0;
+  const strengthPass = exemptions.strength || effectiveStrengthScore > 0;
+  const corePass = exemptions.core || effectiveCoreScore > 0;
+
+  const hasMissing = missingComponents.length > 0;
+  const hasInvalid = invalidComponents.length > 0;
+
+  const isPass = isAllExempt || hasMissing || hasInvalid
+    ? false
+    : isPassFailOnly
+    ? (walkPassed === true)
+    : (totalScore >= PASS_THRESHOLD && cardioPass && strengthPass && corePass);
+
+  const canSave = !isAllExempt && !hasMissing && !hasInvalid;
+
+  return {
+    isAllExempt,
+    isPassFailOnly,
+    scoredMax,
+    earnedPts,
+    totalScore,
+    cardioPass,
+    strengthPass,
+    corePass,
+    missingComponents,
+    invalidComponents,
+    isPass,
+    canSave,
+  };
 }
